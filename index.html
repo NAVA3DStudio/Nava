@@ -315,6 +315,34 @@
     .lb-next { right: 16px; top: 50%; transform: translateY(-50%); }
     .lb-close { top: 16px; right: 16px; }
 
+    /* ---------- Watermark ---------- */
+    /* Узор с названием компании задаётся из JS в переменной --wm */
+    .thumb::before,
+    .lb-wm {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      background-image: var(--wm, none);
+      background-size: var(--wm-w, 340px) var(--wm-h, 200px);
+      pointer-events: none;
+    }
+    .lb-wm { inset: auto; background-size: calc(var(--wm-w, 340px) * 1.25) calc(var(--wm-h, 200px) * 1.25); }
+    .lightbox:not([hidden]) ~ .wm-badge { display: none; }
+    .wm-badge {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      z-index: 1000;
+      padding: 6px 10px;
+      border-radius: 3px;
+      background: rgba(7,11,16,.7);
+      color: var(--haze);
+      font-size: 12px;
+      letter-spacing: .03em;
+      pointer-events: none;
+    }
+
     /* ---------- Responsive ---------- */
     @media (max-width: 1024px) {
       .grid, .grid.c3, .grid.feature, .grid.feature.f4 { grid-template-columns: repeat(2, 1fr); }
@@ -387,12 +415,15 @@
 <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Image viewer">
   <div class="lb-stage" data-action="close">
     <img id="lb-img" src="" alt="" draggable="false">
+    <div id="lb-wm" class="lb-wm"></div>
   </div>
   <div class="lb-info"><strong id="lb-title"></strong><span id="lb-count"></span></div>
   <button class="lb-btn lb-close" data-action="close" aria-label="Close">✕</button>
   <button class="lb-btn lb-prev" data-action="prev" aria-label="Previous image">‹</button>
   <button class="lb-btn lb-next" data-action="next" aria-label="Next image">›</button>
 </div>
+
+<div id="wm-badge" class="wm-badge" hidden></div>
 
 <script>
 /* =========================================================
@@ -497,8 +528,16 @@ const PORTFOLIO = [
 /* =========================================================
    ВХОД
    ========================================================= */
-const PASSWORD = "NAVA2026";
-const AUTH_KEY = "nava_auth";
+/* Пароли клиентов. Каждой компании — свой пароль.
+   Новую строку делает скрипт: python tools/add_client.py "Название компании"
+   Ни пароли, ни названия здесь не видны: ключ — хэш пароля,
+   значение — название компании, зашифрованное этим паролем.
+   Чтобы закрыть доступ компании — удалите её строку. */
+const CLIENTS = {
+  "489e87ba6ab824c72b3c041c2ca5f6956c6f0d1a22e22c0e6a38977e05884661": "jz4ET9QBu3RY+MI=",
+  "2f1da38c263269a04ba90fad50cf2dc0b6477ca73d7fd5a9ec07f6ced0165f78": "QfWD70LhfrRpAk07MgU=",
+};
+const AUTH_KEY = "nava_client";
 const $ = id => document.getElementById(id);
 const thumbOf = src => `thumbs/${src}.jpg`;
 
@@ -511,18 +550,66 @@ const thumbOf = src => `thumbs/${src}.jpg`;
   probe.src = thumbOf(HERO);
 })();
 
-function unlock() {
+async function sha256(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return new Uint8Array(buf);
+}
+const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+
+// Возвращает название компании по паролю или null
+async function clientFor(password) {
+  const pw = password.trim().toUpperCase();
+  if (!pw) return null;
+  const enc = CLIENTS[hex(await sha256("nava-id:" + pw))];
+  if (!enc) return null;
+  const pad = await sha256("nava-name:" + pw);
+  const data = Uint8Array.from(atob(enc), (c, i) => c.charCodeAt(0) ^ pad[i % pad.length]);
+  return new TextDecoder().decode(data);
+}
+
+// Водяной знак: диагональный узор «Компания · дата» поверх всех изображений
+function applyWatermark(company) {
+  const d = new Date();
+  const date = `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()}`;
+  const text = `${company} · ${date}`;
+  const esc = text.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+  // Размер плитки подбирается под длину текста, чтобы надпись не обрезалась
+  const tw = text.length * 9.5;
+  const a = 24 * Math.PI / 180;
+  const W = Math.round(Math.max(340, 2 * (tw * Math.cos(a) + 40)));
+  const H = Math.round(Math.max(200, 2 * (tw * Math.sin(a) + 40)));
+  const line = (x, y) =>
+    `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="middle" transform="rotate(-24 ${x} ${y})">${esc}</text>`;
+  const both = `${line(W / 4, H / 4)}${line(W * 3 / 4, H * 3 / 4)}`;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">` +
+    `<g font-family="Arial, sans-serif" font-size="15" font-weight="600" letter-spacing="1">` +
+    `<g fill="#000" fill-opacity=".22" transform="translate(1 1)">${both}</g>` +
+    `<g fill="#fff" fill-opacity=".26">${both}</g>` +
+    `</g></svg>`;
+  const root = document.documentElement.style;
+  root.setProperty("--wm", `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
+  root.setProperty("--wm-w", `${W}px`);
+  root.setProperty("--wm-h", `${H}px`);
+  const badge = $("wm-badge");
+  badge.textContent = `Confidential · ${text}`;
+  badge.hidden = false;
+}
+
+function unlock(company) {
+  applyWatermark(company);
   $("gate").hidden = true;
   $("site").hidden = false;
   buildGallery();
 }
 
-$("gate-form").addEventListener("submit", e => {
+$("gate-form").addEventListener("submit", async e => {
   e.preventDefault();
   const box = $("gate");
-  if ($("pw").value.trim() === PASSWORD) {
-    try { sessionStorage.setItem(AUTH_KEY, "1"); } catch (_) {}
-    unlock();
+  const company = await clientFor($("pw").value);
+  if (company) {
+    try { sessionStorage.setItem(AUTH_KEY, company); } catch (_) {}
+    unlock(company);
   } else {
     $("gate-error").textContent = "Wrong password. To request access, email contact@nava3d.net.";
     box.querySelector(".gate-inner").classList.remove("shake");
@@ -686,11 +773,26 @@ function show(i) {
   $("lb-count").textContent = `${current + 1} of ${flat.length}`;
 }
 
+// Водяной знак в просмотрщике — ровно по видимой картинке, без чёрных полей
+const lbWm = $("lb-wm");
+function placeLbWatermark() {
+  if (lb.hidden || !lbImg.naturalWidth) { lbWm.style.width = "0"; return; }
+  const k = Math.min(lbImg.clientWidth / lbImg.naturalWidth, lbImg.clientHeight / lbImg.naturalHeight);
+  const w = lbImg.naturalWidth * k, h = lbImg.naturalHeight * k;
+  lbWm.style.width = `${w}px`;
+  lbWm.style.height = `${h}px`;
+  lbWm.style.left = `${lbImg.offsetLeft + (lbImg.clientWidth - w) / 2}px`;
+  lbWm.style.top = `${lbImg.offsetTop + (lbImg.clientHeight - h) / 2}px`;
+}
+lbImg.addEventListener("load", placeLbWatermark);
+addEventListener("resize", placeLbWatermark);
+
 function openLightbox(i) {
   lastFocus = document.activeElement;
   show(i);
   lb.hidden = false;
   document.body.style.overflow = "hidden";
+  placeLbWatermark();
   lb.querySelector(".lb-close").focus();
 }
 
@@ -745,7 +847,10 @@ document.addEventListener("contextmenu", e => { if (e.target.tagName === "IMG") 
 document.addEventListener("dragstart", e => { if (e.target.tagName === "IMG") e.preventDefault(); });
 
 // Повторный вход в той же вкладке — без пароля (в конце, когда всё уже объявлено)
-try { if (sessionStorage.getItem(AUTH_KEY) === "1") unlock(); } catch (_) {}
+try {
+  const saved = sessionStorage.getItem(AUTH_KEY);
+  if (saved) unlock(saved);
+} catch (_) {}
 </script>
 </body>
 </html>
